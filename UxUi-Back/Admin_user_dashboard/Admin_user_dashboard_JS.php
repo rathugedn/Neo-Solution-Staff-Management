@@ -1,10 +1,11 @@
 <script type="text/javascript">
  function setSidebarActive(pageName) {
-   document.querySelectorAll('.wwjm-sidebar-nav-item, .sidebar-link').forEach(function(item){
+   document.querySelectorAll('.wwjm-sidebar-nav-item, .sidebar-link, .sidebar-sublink, .admin-bottom-nav-link').forEach(function(item){
      var isMatch = item.getAttribute('data-page') === pageName;
      item.classList.toggle('active', isMatch);
      item.classList.toggle('wwjm-sidebar-active', isMatch);
    });
+
    sessionStorage.setItem('adminPortalActivePage', pageName);
  }
 
@@ -23,9 +24,11 @@ function Admin_user_dashboard_close_all() {
  setAdminDashboardSectionDisplay("Admin_user_dashboard_05_departments", "none");
  setAdminDashboardSectionDisplay("Admin_user_dashboard_06_job_roles", "none");
  setAdminDashboardSectionDisplay("Admin_user_dashboard_07_task_management", "none");
+ setAdminDashboardSectionDisplay("Admin_user_dashboard_11_daily_work_plan", "none");
  setAdminDashboardSectionDisplay("Admin_user_dashboard_08_leave_requests", "none");
  setAdminDashboardSectionDisplay("Admin_user_dashboard_09_notifications", "none");
  setAdminDashboardSectionDisplay("Admin_user_dashboard_10_settings", "none");
+ setAdminDashboardSectionDisplay("Super_Admin_user_dashboard_12_staff_info", "none");
 
  }
 
@@ -103,13 +106,25 @@ function Admin_user_dashboard_05_OPEN() {
  }
  }
 
- function Admin_user_dashboard_07_OPEN() {
+ function Admin_user_dashboard_07_OPEN(statusFilter) {
   Admin_user_dashboard_close_all();
   setAdminDashboardSectionDisplay("Admin_user_dashboard_07_task_management", "block");
   setSidebarActive('task_management');
+  var statusSelect = document.getElementById('taskStatusFilter');
+  if (statusSelect) {
+    statusSelect.value = statusFilter || 'All';
+    statusSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  }
   if (typeof window.fetchAdminTasks === 'function') {
     window.fetchAdminTasks();
   }
+}
+
+function Admin_user_dashboard_11_OPEN() {
+  Admin_user_dashboard_close_all();
+  setAdminDashboardSectionDisplay("Admin_user_dashboard_11_daily_work_plan", "block");
+  setSidebarActive('daily_work_plan');
+  if (typeof window.fetchDailyWorkActivities === 'function') window.fetchDailyWorkActivities();
 }
 
  function Admin_user_dashboard_08_OPEN() {
@@ -140,6 +155,12 @@ function Admin_user_dashboard_10_OPEN() {
  }
 }
 
+function Admin_user_dashboard_12_OPEN() {
+ Admin_user_dashboard_close_all();
+ setAdminDashboardSectionDisplay("Super_Admin_user_dashboard_12_staff_info", "block");
+ setSidebarActive('staff_info');
+}
+
 function Admin_user_dashboard_restore_active_page() {
   var pageOpeners = {
     dashboard: Admin_user_dashboard_01_OPEN,
@@ -149,9 +170,11 @@ function Admin_user_dashboard_restore_active_page() {
     departments: Admin_user_dashboard_05_OPEN,
     job_roles: Admin_user_dashboard_06_OPEN,
     task_management: Admin_user_dashboard_07_OPEN,
+    daily_work_plan: Admin_user_dashboard_11_OPEN,
     leave_requests: Admin_user_dashboard_08_OPEN,
     notifications: Admin_user_dashboard_09_OPEN,
-    settings: Admin_user_dashboard_10_OPEN
+    settings: Admin_user_dashboard_10_OPEN,
+    staff_info: Admin_user_dashboard_12_OPEN
   };
   var openPage = pageOpeners[sessionStorage.getItem('adminPortalActivePage')];
   if (typeof openPage !== 'function') {

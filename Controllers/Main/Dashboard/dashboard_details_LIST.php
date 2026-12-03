@@ -1,6 +1,7 @@
 <?php
 
 include_once __DIR__ . '/../../../imports/need/DB.php';
+include_once __DIR__ . '/../../../UxUi-Back/Tasks/ProjectTaskStore.php';
 
 class dashboard_details_LIST
 {
@@ -135,25 +136,20 @@ class dashboard_details_LIST
         $stats['active_employees'] = count($daily);
         $stats['inactive_today'] = max(0, $stats['total_employees'] - $stats['active_employees']);
 
-        // 2. Tasks Count strictly from system_tasks table (fallback to task_management)
-        $tasks_table = "system_tasks";
-        $check_tbl = $data_base_obj->get_result("SHOW TABLES LIKE 'system_tasks'");
-        if (!$check_tbl || $check_tbl->num_rows === 0) {
-            $tasks_table = "task_management";
-        }
-
-        $res = $data_base_obj->get_result("SELECT 
-            SUM(CASE WHEN LOWER(TRIM(COALESCE(NULLIF(status, ''), 'pending'))) = 'pending' THEN 1 ELSE 0 END) AS pending_cnt,
-            SUM(CASE WHEN LOWER(TRIM(status)) = 'completed' OR LOWER(TRIM(status)) = 'done' THEN 1 ELSE 0 END) AS completed_cnt,
-            SUM(CASE WHEN LOWER(TRIM(status)) = 'in progress' OR LOWER(TRIM(status)) = 'in-progress' OR LOWER(TRIM(status)) = 'inprogress' THEN 1 ELSE 0 END) AS in_prog_cnt
-            FROM `$tasks_table`");
+        // 2. Task counts from the normalized project task schema.
+        new ProjectTaskStore();
+        $res = $data_base_obj->get_result("SELECT
+            SUM(CASE WHEN `is_pending` = 1 THEN 1 ELSE 0 END) AS pending_cnt,
+            SUM(CASE WHEN `is_completed` = 1 AND `created_at` >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS completed_cnt,
+            SUM(CASE WHEN `is_pending` = 0 AND `is_completed` = 0 THEN 1 ELSE 0 END) AS in_prog_cnt
+            FROM `project_tasks`");
         if ($res && $row = $res->fetch_assoc()) {
             $stats['pending_tasks']     = (int)($row['pending_cnt'] ?? 0);
             $stats['completed_tasks']   = (int)($row['completed_cnt'] ?? 0);
             $stats['in_progress_tasks'] = (int)($row['in_prog_cnt'] ?? 0);
         }
 
-        // 3. Leave Requests Count strictly from leave_requests table
+        // 3. Pending leave requests include all records, regardless of age.
         $res = $data_base_obj->get_result("SELECT COUNT(*) AS total FROM `leave_requests` WHERE LOWER(TRIM(status)) = 'pending'");
         if ($res && $row = $res->fetch_assoc()) {
             $stats['pending_leaves'] = (int)($row['total'] ?? 0);
@@ -303,11 +299,30 @@ class dashboard_details_LIST
                 COALESCE(NULLIF(w.job_title, ''), NULLIF(p.job_title, ''), NULLIF(e.job_roles, ''), '') AS job_title,
                 COALESCE(p.id, e.id, w.employee_profile_id, w.user_id) AS profile_id
             FROM `daily_employee_work_plans` w
-            LEFT JOIN `employee_profiles` p ON (p.id = w.employee_profile_id OR p.user_id = w.user_id)
-            LEFT JOIN `employees` e ON (e.id = w.employee_profile_id OR e.id = w.user_id OR e.main_user_login_id = w.user_id)
+            LEFT JOIN `employee_profiles` p ON p.id = COALESCE(
+                (SELECT p1.id FROM `employee_profiles` p1 WHERE p1.id = w.employee_profile_id LIMIT 1),
+                (SELECT p2.id FROM `employee_profiles` p2 WHERE p2.user_id = w.user_id ORDER BY p2.id DESC LIMIT 1)
+            )
+            LEFT JOIN `employees` e ON e.id = COALESCE(
+                (SELECT e1.id FROM `employees` e1 WHERE e1.id = w.employee_profile_id LIMIT 1),
+                (SELECT e2.id FROM `employees` e2 WHERE e2.main_user_login_id = w.user_id LIMIT 1),
+                (SELECT e3.id FROM `employees` e3 WHERE e3.id = w.user_id LIMIT 1)
+            )
             LEFT JOIN `main_user_login` l ON l.id = w.user_id
             WHERE w.plan_date = '{$today}'
-            GROUP BY w.id
+              AND NOT EXISTS (
+                SELECT 1 FROM `daily_employee_work_plans` newer
+                WHERE newer.plan_date = w.plan_date
+                  AND (
+                    newer.user_id = w.user_id
+                    OR (w.employee_profile_id IS NOT NULL AND newer.employee_profile_id = w.employee_profile_id)
+                    OR (w.employee_profile_id IS NOT NULL AND newer.user_id = w.employee_profile_id)
+                    OR (newer.employee_profile_id IS NOT NULL AND newer.employee_profile_id = w.user_id)
+                    OR EXISTS (SELECT 1 FROM `employee_profiles` ep WHERE ep.id = w.employee_profile_id AND ep.user_id = newer.user_id)
+                    OR EXISTS (SELECT 1 FROM `employee_profiles` ep WHERE ep.id = newer.employee_profile_id AND ep.user_id = w.user_id)
+                  )
+                  AND (newer.updated_at > w.updated_at OR (newer.updated_at = w.updated_at AND newer.id > w.id))
+              )
             ORDER BY w.updated_at DESC, w.id DESC";
         $res = $data_base_obj->get_result($query);
         if ($res && $res->num_rows > 0) {
@@ -340,26 +355,17 @@ class dashboard_details_LIST
         $monthsList = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
         $currentYear = date('Y');
 
-        $tasks_table = "system_tasks";
-        $check_tbl = $data_base_obj->get_result("SHOW TABLES LIKE 'system_tasks'");
-        if (!$check_tbl || $check_tbl->num_rows === 0) {
-            $tasks_table = "task_management";
-        }
+        new ProjectTaskStore();
 
         foreach ($monthsList as $idx => $m_str) {
             $m_int = $idx + 1;
             $m_num = str_pad($m_int, 2, '0', STR_PAD_LEFT);
 
-            $query = "SELECT 
+            $query = "SELECT
                 COUNT(*) AS total_tasks,
-                SUM(CASE WHEN LOWER(TRIM(status)) = 'completed' OR LOWER(TRIM(status)) = 'done' THEN 1 ELSE 0 END) AS completed_tasks
-                FROM `$tasks_table` 
-                WHERE (
-                    deadline LIKE '%$currentYear-$m_num%' 
-                    OR deadline LIKE '%-$m_num-%' 
-                    OR deadline LIKE '%/$m_num/%'
-                    OR deadline LIKE '%$m_str%'
-                )";
+                SUM(CASE WHEN `is_completed` = 1 THEN 1 ELSE 0 END) AS completed_tasks
+                FROM `project_tasks`
+                WHERE MONTH(`deadline`) = {$m_int} AND YEAR(`deadline`) = {$currentYear}";
 
             $res = $data_base_obj->get_result($query);
 
